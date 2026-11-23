@@ -136,7 +136,13 @@ fn move_lines_skipping_folds(
             Direction::Backward if line_idx > 0 => line_idx - 1,
             _ => break,
         };
-        while let Some(fold) = annotations.fold_containing(slice.line_to_char(next)) {
+        // `next` can step past the last line when a fold reaches the end of the
+        // document; `line_to_char` then returns `len_chars`, which still counts as
+        // inside that fold, so stop here instead of looping forever
+        while next <= last_line {
+            let Some(fold) = annotations.fold_containing(slice.line_to_char(next)) else {
+                break;
+            };
             next = match dir {
                 // the line after the fold
                 Direction::Forward => slice.char_to_line(fold.end) + 1,
@@ -790,6 +796,32 @@ mod test {
             ),
             (1, 3).into()
         );
+    }
+
+    #[test]
+    fn test_vertical_move_fold_to_end_of_document() {
+        // no trailing newline, so the fold ends exactly at `len_chars`
+        let text = Rope::from("fn foo() {\n    a\n    b");
+        let slice = text.slice(..);
+        let folds = [crate::fold::fold_range_for_lines(slice, 0, 2).unwrap()];
+        assert_eq!(folds[0].end, slice.len_chars());
+        let mut annotations = TextAnnotations::default();
+        annotations.add_folds(&folds);
+
+        let range = Range::point(0);
+        for dir in [Direction::Forward, Direction::Backward] {
+            let new_range = move_vertically_visual(
+                slice,
+                range,
+                dir,
+                1,
+                Movement::Move,
+                &TextFormat::default(),
+                &mut annotations,
+            );
+            // there is no visible line below (or above) the folded header
+            assert_eq!(coords_at_pos(slice, new_range.head).row, 0);
+        }
     }
 
     #[test]
