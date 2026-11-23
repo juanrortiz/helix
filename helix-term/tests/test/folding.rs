@@ -136,3 +136,108 @@ async fn syntax_fold_c_allman() -> anyhow::Result<()> {
     .await?;
     Ok(())
 }
+
+/// Folds the block whose header is at the cursor (`za`) and moves down (`j`):
+/// the cursor must land on the first line after the folded block.
+async fn fold_and_move_down(file: &str, before: &str, after: &str) -> anyhow::Result<()> {
+    test_with_config(
+        AppBuilder::new().with_file(file, None),
+        (before, "zaj;", after),
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn syntax_fold_rust() -> anyhow::Result<()> {
+    fold_and_move_down(
+        "foo.rs",
+        "#[f|]#n a() {\n    if x {\n        y();\n    }\n}\n\nfn b() {}\n",
+        "fn a() {\n    if x {\n        y();\n    }\n}\n#[\n|]#fn b() {}\n",
+    )
+    .await?;
+    // a method chain spanning several lines is folded as a whole
+    fold_and_move_down(
+        "foo.rs",
+        "fn a() {\n    #[x|]#\n        .b()\n        .c();\n    d();\n}\n",
+        "fn a() {\n    x\n        .b()\n        .c();\n    #[d|]#();\n}\n",
+    )
+    .await?;
+    // an inner block
+    fold_and_move_down(
+        "foo.rs",
+        "fn a() {\n    #[i|]#f x {\n        y();\n    }\n    z();\n}\n",
+        "fn a() {\n    if x {\n        y();\n    }\n    #[z|]#();\n}\n",
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn syntax_fold_cpp() -> anyhow::Result<()> {
+    fold_and_move_down(
+        "foo.cpp",
+        "#[c|]#lass A {\n  public:\n    void m() {\n        x();\n    }\n};\n\nint y;\n",
+        "class A {\n  public:\n    void m() {\n        x();\n    }\n};\n#[\n|]#int y;\n",
+    )
+    .await?;
+    // a method inside the class
+    fold_and_move_down(
+        "foo.cpp",
+        "class A {\n    #[v|]#oid m() {\n        x();\n    }\n    int z;\n};\n",
+        "class A {\n    void m() {\n        x();\n    }\n    #[i|]#nt z;\n};\n",
+    )
+    .await?;
+    fold_and_move_down(
+        "foo.cpp",
+        "#[n|]#amespace ns {\nint x;\n}\n\nint y;\n",
+        "namespace ns {\nint x;\n}\n#[\n|]#int y;\n",
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn syntax_fold_c() -> anyhow::Result<()> {
+    fold_and_move_down(
+        "foo.c",
+        "#[i|]#nt main(void) {\n    for (;;) {\n        x();\n    }\n}\n\nint y;\n",
+        "int main(void) {\n    for (;;) {\n        x();\n    }\n}\n#[\n|]#int y;\n",
+    )
+    .await?;
+    fold_and_move_down(
+        "foo.c",
+        "#[s|]#truct s {\n    int a;\n    int b;\n};\n\nint y;\n",
+        "struct s {\n    int a;\n    int b;\n};\n#[\n|]#int y;\n",
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn syntax_fold_python() -> anyhow::Result<()> {
+    // no closing delimiter: the fold ends with the last line of the block
+    fold_and_move_down(
+        "foo.py",
+        "#[d|]#ef f():\n    x = 1\n    return x\n\ny = 2\n",
+        "def f():\n    x = 1\n    return x\n#[\n|]#y = 2\n",
+    )
+    .await?;
+    // a method inside a class
+    fold_and_move_down(
+        "foo.py",
+        "class A:\n    #[d|]#ef m(self):\n        pass\n\n    def n(self):\n        pass\n",
+        "class A:\n    def m(self):\n        pass\n#[\n|]#    def n(self):\n        pass\n",
+    )
+    .await?;
+    // the first statement of a function body
+    fold_and_move_down(
+        "foo.py",
+        "def f():\n    #[i|]#f x:\n        a()\n    return 1\n",
+        "def f():\n    if x:\n        a()\n    #[r|]#eturn 1\n",
+    )
+    .await?;
+    // a whole class
+    fold_and_move_down(
+        "foo.py",
+        "#[c|]#lass A:\n    def m(self):\n        pass\n\n    def n(self):\n        pass\nx = 1\n",
+        "class A:\n    def m(self):\n        pass\n\n    def n(self):\n        pass\n#[x|]# = 1\n",
+    )
+    .await
+}
