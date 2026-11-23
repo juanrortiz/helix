@@ -115,6 +115,22 @@ fn syntax_fold_end_line(text: RopeSlice, syntax: &Syntax, line: usize) -> Option
             let end_line = text.byte_to_line(last_byte.max(node.start_byte() as usize));
             if end_line > line {
                 best_end_line = best_end_line.max(Some(end_line));
+                // A parent that starts where this node starts and continues with more
+                // nodes aligned with it on later lines is a list of statements, like the
+                // `block` of a Python class or function which starts at its first
+                // statement. Folding it would also hide the statements after this one.
+                // (Unaligned continuations like `.method()` chains are folded as a whole.)
+                let column = |byte: u32| {
+                    let char_idx = text.byte_to_char(byte as usize);
+                    char_idx - text.line_to_char(text.char_to_line(char_idx))
+                };
+                let next_statement = node.next_named_sibling().is_some_and(|next| {
+                    text.byte_to_line(next.start_byte() as usize) > end_line
+                        && column(next.start_byte()) == column(node.start_byte())
+                });
+                if parent.start_byte() == node.start_byte() && next_statement {
+                    break;
+                }
             }
             node = parent;
         }
