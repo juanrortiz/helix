@@ -121,3 +121,18 @@ async fn folds_follow_edits() -> anyhow::Result<()> {
     .await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn syntax_fold_c_allman() -> anyhow::Result<()> {
+    // brace on its own line, folded from the signature line
+    test_with_config(
+        AppBuilder::new().with_file("foo.c", None),
+        (
+            "#[s|]#tatic void f(void)\n{\n    int x;\n}\n\nint y;\n",
+            "zaj;",
+            "static void f(void)\n{\n    int x;\n}\n#[\n|]#int y;\n",
+        ),
+    )
+    .await?;
+    Ok(())
+}
