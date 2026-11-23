@@ -338,6 +338,8 @@ pub struct Config {
     /// Time delay defaults to false with 3000ms delay. Focus lost defaults to false.
     #[serde(deserialize_with = "deserialize_auto_save")]
     pub auto_save: AutoSave,
+    /// Automatically reload documents that were changed on disk by another program.
+    pub auto_reload: AutoReload,
     /// Set a global text_width
     pub text_width: usize,
     /// Time in milliseconds since last keypress before idle timers trigger.
@@ -998,6 +1000,29 @@ pub struct AutoSave {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
+pub struct AutoReload {
+    /// Reload documents that changed on disk and have no unsaved changes.
+    /// Documents with unsaved changes are never reloaded; a warning is shown instead.
+    /// Defaults to true.
+    pub enable: bool,
+    /// How often to check open documents for changes on disk, in milliseconds.
+    /// Defaults to [DEFAULT_AUTO_RELOAD_INTERVAL].
+    pub interval: u64,
+}
+
+pub const DEFAULT_AUTO_RELOAD_INTERVAL: u64 = 1000;
+
+impl Default for AutoReload {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            interval: DEFAULT_AUTO_RELOAD_INTERVAL,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutoSaveAfterDelay {
     #[serde(default)]
@@ -1172,6 +1197,7 @@ impl Default for Config {
             auto_format: true,
             default_yank_register: '"',
             auto_save: AutoSave::default(),
+            auto_reload: AutoReload::default(),
             idle_timeout: Duration::from_millis(250),
             completion_timeout: Duration::from_millis(250),
             preview_completion_insert: true,

@@ -79,6 +79,19 @@ pub struct Application {
     lsp_progress: LspProgressMap,
 
     theme_mode: Option<theme::Mode>,
+
+    /// Timer for checking open documents for changes on disk, see [`helix_view::editor::AutoReload`].
+    auto_reload_interval: tokio::time::Interval,
+    /// External changes of documents with unsaved changes that were already reported.
+    auto_reload_warned: std::collections::HashMap<helix_view::DocumentId, std::time::SystemTime>,
+}
+
+fn new_auto_reload_interval(interval_ms: u64) -> tokio::time::Interval {
+    // stat()ing every open file more often than this is never useful
+    let period = std::time::Duration::from_millis(interval_ms.max(100));
+    let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    interval
 }
 
 #[cfg(feature = "integration")]
@@ -244,6 +257,7 @@ impl Application {
         ])
         .context("build signal handler")?;
 
+        let auto_reload_interval = new_auto_reload_interval(editor.config().auto_reload.interval);
         let app = Self {
             compositor,
             terminal,
@@ -253,6 +267,8 @@ impl Application {
             jobs,
             lsp_progress: LspProgressMap::new(),
             theme_mode,
+            auto_reload_interval,
+            auto_reload_warned: Default::default(),
         };
 
         Ok(app)
@@ -363,6 +379,9 @@ impl Application {
                         }
                     }
                 }
+                _ = self.auto_reload_interval.tick(), if self.editor.config().auto_reload.enable => {
+                    self.handle_auto_reload().await;
+                }
             }
 
             // for integration tests only, reset the idle timer after every
@@ -371,6 +390,27 @@ impl Application {
             {
                 self.editor.reset_idle_timer();
             }
+        }
+    }
+
+    /// Reloads documents that changed on disk, see [`helix_view::editor::AutoReload`].
+    /// Called from the event loop on every tick of the auto-reload interval.
+    pub async fn handle_auto_reload(&mut self) {
+        if !self.editor.config().auto_reload.enable {
+            return;
+        }
+        // pick up a changed interval from a config reload
+        let interval_ms = self.editor.config().auto_reload.interval;
+        let period = std::time::Duration::from_millis(interval_ms.max(100));
+        if self.auto_reload_interval.period() != period {
+            self.auto_reload_interval = new_auto_reload_interval(interval_ms);
+        }
+
+        if crate::commands::typed::reload_changed_documents(
+            &mut self.editor,
+            &mut self.auto_reload_warned,
+        ) {
+            self.render().await;
         }
     }
 
