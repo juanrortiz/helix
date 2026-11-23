@@ -1661,6 +1661,100 @@ fn reload_all(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> 
     Ok(())
 }
 
+/// Reloads every open document whose file changed on disk since it was last loaded or
+/// saved, see [`helix_view::editor::AutoReload`].
+///
+/// Documents with unsaved changes are never reloaded. Instead a warning is shown once per
+/// external change; `warned` remembers which change of which document was already reported.
+pub(crate) fn reload_changed_documents(
+    editor: &mut Editor,
+    warned: &mut HashMap<DocumentId, std::time::SystemTime>,
+) -> bool {
+    // a save that is still in flight changes the file on disk before the document
+    // knows the new modification time
+    if editor.write_count > 0 {
+        return false;
+    }
+
+    let changed: Vec<(DocumentId, std::time::SystemTime)> = editor
+        .documents()
+        .filter_map(|doc| {
+            let mtime = doc.path()?.metadata().ok()?.modified().ok()?;
+            // `!=` rather than `>`: tools like `git checkout`, `cp -p` or `tar` can
+            // write files with an older modification time
+            (mtime != doc.last_saved_time()).then_some((doc.id(), mtime))
+        })
+        .collect();
+    warned.retain(|doc_id, _| changed.iter().any(|(id, _)| id == doc_id));
+    if changed.is_empty() {
+        return false;
+    }
+
+    let scrolloff = editor.config().scrolloff;
+    let focus = editor.tree.focus;
+    let mut reloaded = Vec::new();
+    let mut warned_now = false;
+
+    for (doc_id, mtime) in changed {
+        let doc = doc_mut!(editor, &doc_id);
+        if doc.is_modified() {
+            if warned.insert(doc_id, mtime) != Some(mtime) {
+                let name = doc.display_name().into_owned();
+                editor.set_warning(format!(
+                    "{name} changed on disk and has unsaved changes: \
+                     :reload to discard yours, :w! to overwrite the file"
+                ));
+                warned_now = true;
+            }
+            continue;
+        }
+
+        let mut view_ids: Vec<ViewId> = doc.selections().keys().copied().collect();
+        if view_ids.is_empty() {
+            doc.ensure_view_init(focus);
+            view_ids.push(focus);
+        }
+        let trust_full = editor
+            .workspace_trust
+            .query(
+                doc.workspace_root(),
+                helix_loader::workspace_trust::TrustQuery::Git,
+            )
+            .is_trusted();
+        let view = view_mut!(editor, view_ids[0]);
+        if let Err(error) = doc.reload(view, &editor.diff_providers, trust_full) {
+            // retried on every check, but only reported once per external change
+            if warned.insert(doc_id, mtime) != Some(mtime) {
+                editor.set_error(format!("failed to reload: {error}"));
+                warned_now = true;
+            }
+            continue;
+        }
+        warned.remove(&doc_id);
+        reloaded.push(doc.display_name().into_owned());
+
+        if let Some(path) = doc.path().map(ToOwned::to_owned) {
+            editor
+                .language_servers
+                .file_event_handler
+                .file_changed(path);
+        }
+        for view_id in view_ids {
+            let view = view_mut!(editor, view_id);
+            if view.doc == doc_id {
+                view.ensure_cursor_in_view(doc, scrolloff);
+            }
+        }
+    }
+
+    match reloaded.as_slice() {
+        [] => {}
+        [name] => editor.set_status(format!("Reloaded {name} (changed on disk)")),
+        names => editor.set_status(format!("Reloaded {} files (changed on disk)", names.len())),
+    }
+    warned_now || !reloaded.is_empty()
+}
+
 /// Update the [`Document`] if it has been modified.
 fn update(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyhow::Result<()> {
     if event != PromptEvent::Validate {

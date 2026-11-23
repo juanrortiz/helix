@@ -10,6 +10,7 @@
 - [`[editor.buffer-picker]` Section](#editorbuffer-picker-section)
 - [`[editor.auto-pairs]` Section](#editorauto-pairs-section)
 - [`[editor.auto-save]` Section](#editorauto-save-section)
+- [`[editor.auto-reload]` Section](#editorauto-reload-section)
 - [`[editor.search]` Section](#editorsearch-section)
 - [`[editor.whitespace]` Section](#editorwhitespace-section)
 - [`[editor.indent-guides]` Section](#editorindent-guides-section)
@@ -320,6 +321,24 @@ Control auto save behavior.
 | `focus-lost` | Enable automatic saving on the focus moving away from Helix. Requires [focus event support](https://github.com/helix-editor/helix/wiki/Terminal-Support) from your terminal | `false` |
 | `after-delay.enable` | Enable automatic saving after `auto-save.after-delay.timeout` milliseconds have passed since last edit. | `false` |
 | `after-delay.timeout` | Time in milliseconds since last edit before auto save timer triggers. | `3000` |
+
+### `[editor.auto-reload]` Section
+
+Reload open documents when their file is changed on disk by another program.
+Documents with unsaved changes are never reloaded: a warning is shown instead,
+use `:reload` to discard your changes or `:w!` to overwrite the file.
+
+| Key | Description | Default |
+|--|--|---------|
+| `enable` | Enable automatic reloading of documents changed on disk. | `true` |
+| `interval` | How often open documents are checked for changes on disk, in milliseconds (minimum `100`). | `1000` |
+
+To turn it off:
+
+```toml
+[editor.auto-reload]
+enable = false
+```
 
 ### `[editor.search]` Section
 
