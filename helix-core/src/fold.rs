@@ -13,6 +13,7 @@ use helix_stdx::rope::RopeSliceExt;
 
 use crate::line_ending::line_end_char_index;
 use crate::syntax::Syntax;
+use crate::tree_sitter::Node;
 use crate::RopeSlice;
 
 /// Chars that close a block and are kept visible after the fold marker.
@@ -83,7 +84,11 @@ pub fn fold_range_for_lines(
     let end_line_start = text.line_to_char(end_line);
     let end_line_text = text.line(end_line);
     let end = match end_line_text.first_non_whitespace_char() {
-        Some(first) if CLOSING_DELIMITERS.contains(&end_line_text.char(first)) => {
+        Some(first)
+            if CLOSING_DELIMITERS.contains(&end_line_text.char(first))
+                // the end of a block comment: `/*⋯*/`
+                || end_line_text.slice(first..).starts_with("*/") =>
+        {
             end_line_start + first
         }
         _ => line_end_char_index(&text, end_line),
@@ -101,39 +106,58 @@ fn syntax_fold_end_line(text: RopeSlice, syntax: &Syntax, line: usize) -> Option
     for pos in [first, last] {
         let start_byte = text.char_to_byte(pos) as u32;
         let end_byte = text.char_to_byte(pos + 1) as u32;
-        let Some(mut node) = syntax.descendant_for_byte_range(start_byte, end_byte) else {
-            continue;
-        };
-        // walk up the tree while the nodes still start on `line`. The root node
-        // is excluded since folding the entire document is never useful.
-        while let Some(parent) = node.parent() {
-            if text.byte_to_line(node.start_byte() as usize) != line {
+        // Search every injection layer that covers `pos`, not only the innermost one:
+        // C, Rust, Python, ... inject the `comment` grammar into comments, and the only
+        // multi-line node of that injected tree is its root. The multi-line `comment`
+        // node of a `/* ... */` block comment is in the layer of the host language.
+        for layer in syntax.layers_for_byte_range(start_byte, end_byte) {
+            let Some(tree) = syntax.layer(layer).tree() else {
+                continue;
+            };
+            let Some(node) = tree
+                .root_node()
+                .descendant_for_byte_range(start_byte, end_byte)
+            else {
+                continue;
+            };
+            best_end_line = best_end_line.max(largest_node_end_line(text, line, node));
+        }
+    }
+    best_end_line
+}
+
+/// Walks up the tree from `node` while the nodes still start on `line` and returns the
+/// last line of the largest multi-line node found. The root node is excluded since
+/// folding the entire document (or injection) is never useful.
+fn largest_node_end_line(text: RopeSlice, line: usize, mut node: Node) -> Option<usize> {
+    let mut best_end_line = None;
+    while let Some(parent) = node.parent() {
+        if text.byte_to_line(node.start_byte() as usize) != line {
+            break;
+        }
+        // `end_byte` is exclusive, some grammars include the trailing newline
+        let last_byte = (node.end_byte() as usize).saturating_sub(1);
+        let end_line = text.byte_to_line(last_byte.max(node.start_byte() as usize));
+        if end_line > line {
+            best_end_line = best_end_line.max(Some(end_line));
+            // A parent that starts where this node starts and continues with more
+            // nodes aligned with it on later lines is a list of statements, like the
+            // `block` of a Python class or function which starts at its first
+            // statement. Folding it would also hide the statements after this one.
+            // (Unaligned continuations like `.method()` chains are folded as a whole.)
+            let column = |byte: u32| {
+                let char_idx = text.byte_to_char(byte as usize);
+                char_idx - text.line_to_char(text.char_to_line(char_idx))
+            };
+            let next_statement = node.next_named_sibling().is_some_and(|next| {
+                text.byte_to_line(next.start_byte() as usize) > end_line
+                    && column(next.start_byte()) == column(node.start_byte())
+            });
+            if parent.start_byte() == node.start_byte() && next_statement {
                 break;
             }
-            // `end_byte` is exclusive, some grammars include the trailing newline
-            let last_byte = (node.end_byte() as usize).saturating_sub(1);
-            let end_line = text.byte_to_line(last_byte.max(node.start_byte() as usize));
-            if end_line > line {
-                best_end_line = best_end_line.max(Some(end_line));
-                // A parent that starts where this node starts and continues with more
-                // nodes aligned with it on later lines is a list of statements, like the
-                // `block` of a Python class or function which starts at its first
-                // statement. Folding it would also hide the statements after this one.
-                // (Unaligned continuations like `.method()` chains are folded as a whole.)
-                let column = |byte: u32| {
-                    let char_idx = text.byte_to_char(byte as usize);
-                    char_idx - text.line_to_char(text.char_to_line(char_idx))
-                };
-                let next_statement = node.next_named_sibling().is_some_and(|next| {
-                    text.byte_to_line(next.start_byte() as usize) > end_line
-                        && column(next.start_byte()) == column(node.start_byte())
-                });
-                if parent.start_byte() == node.start_byte() && next_statement {
-                    break;
-                }
-            }
-            node = parent;
         }
+        node = parent;
     }
     best_end_line
 }
@@ -200,6 +224,19 @@ mod test {
         let range = foldable_range(text, None, 0, 4).unwrap();
         assert_eq!(text.slice(range.clone()).to_string(), "\n  a\n  b\n");
         assert_eq!(text.char(range.end), '}');
+    }
+
+    #[test]
+    fn block_comment_keeps_closing_delimiter() {
+        let text = Rope::from("/*\n * a\n * b\n */\nx\n");
+        let text = text.slice(..);
+        // shown as `/*⋯*/`
+        let range = fold_range_for_lines(text, 0, 3).unwrap();
+        assert_eq!(text.slice(range.clone()).to_string(), "\n * a\n * b\n ");
+        assert_eq!(text.slice(range.end..).to_string(), "*/\nx\n");
+        // a line that only starts with `*` is not the end of the comment
+        let range = fold_range_for_lines(text, 0, 2).unwrap();
+        assert_eq!(text.slice(range).to_string(), "\n * a\n * b");
     }
 
     #[test]

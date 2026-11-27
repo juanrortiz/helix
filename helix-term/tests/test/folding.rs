@@ -241,3 +241,56 @@ async fn syntax_fold_python() -> anyhow::Result<()> {
     )
     .await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn syntax_fold_block_comments() -> anyhow::Result<()> {
+    // comments are injected into the `comment` grammar: the multi-line
+    // comment node is only found in the layer of the host language
+    fold_and_move_down(
+        "foo.c",
+        "#[/|]#*\n * a\n * b\n */\nint x;\n",
+        "/*\n * a\n * b\n */\n#[i|]#nt x;\n",
+    )
+    .await?;
+    // inside a function body
+    fold_and_move_down(
+        "foo.c",
+        "int f(void) {\n    #[/|]#*\n     * a\n     */\n    return 0;\n}\n",
+        "int f(void) {\n    /*\n     * a\n     */\n    #[r|]#eturn 0;\n}\n",
+    )
+    .await?;
+    // text after `/*` on the first line
+    fold_and_move_down(
+        "foo.c",
+        "#[/|]#* a\n   b */\nint x;\n",
+        "/* a\n   b */\n#[i|]#nt x;\n",
+    )
+    .await?;
+    fold_and_move_down(
+        "foo.cpp",
+        "#[/|]#*\n * a\n */\nclass A {};\n",
+        "/*\n * a\n */\n#[c|]#lass A {};\n",
+    )
+    .await?;
+    fold_and_move_down(
+        "foo.rs",
+        "#[/|]#*\n * a\n */\nfn b() {}\n",
+        "/*\n * a\n */\n#[f|]#n b() {}\n",
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn syntax_fold_block_comment_display() -> anyhow::Result<()> {
+    // the closing `*/` stays visible after the fold marker (`/*⋯*/`):
+    // `gl` -> `*` of `/*`, `l` -> fold marker, `l` -> `*/`
+    test_with_config(
+        AppBuilder::new().with_file("foo.c", None),
+        (
+            "#[/|]#*\n * a\n */\nint x;\n",
+            "zaglll",
+            "/*\n * a\n #[*|]#/\nint x;\n",
+        ),
+    )
+    .await
+}
